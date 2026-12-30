@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -17,9 +17,17 @@ jobs:
           cache-dependency-path: engine/package-lock.json
 
       - name: Xcode
+        run: xcodebuild -version
+
+      - name: Force iOS 16 deployment target
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app
-          xcodebuild -version
+          sed -i '' 's/iOS: "17.0"/iOS: "16.0"/' app/project.yml
+          sed -i '' 's/watchOS: "10.0"/watchOS: "9.0"/' app/project.yml
+          sed -i '' 's/version-min=17.0/version-min=16.0/g' scripts/build-ffmpeg.sh
+          sed -i '' 's/MinimumOSVersion string 17.0/MinimumOSVersion string 16.0/' scripts/build-ffmpeg.sh
+          sed -i '' 's/echo 17.0 || echo 13.0/echo 16.0 || echo 13.0/' scripts/build-libgit2.sh
+          sed -i '' 's/^target="17.0"/target="16.0"/' scripts/build-python-packages.sh
+          grep -n 'iOS: ' app/project.yml | head -2
 
       - name: Install build tools
         run: |
@@ -56,12 +64,26 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData -skipPackagePluginValidation \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             build -quiet
 
       - name: Package IPA
         run: |
+          app="app/build/DerivedData/Build/Products/Release-iphoneos/DshIOS.app"
+          # ad-hoc sign everything inside-out so TrollStore accepts it
+          find "$app" -name '*.framework' -type d -print0 | while IFS= read -r -d '' f; do
+            codesign --force --sign - --timestamp=none "$f" 2>/dev/null || true
+          done
+          find "$app" \( -name '*.dylib' -o -name '*.so' \) -type f -print0 | while IFS= read -r -d '' b; do
+            codesign --force --sign - --timestamp=none "$b" 2>/dev/null || true
+          done
+          find "$app" -name '*.appex' -type d -print0 | while IFS= read -r -d '' e; do
+            codesign --force --sign - --timestamp=none --entitlements /dev/null "$e" 2>/dev/null || true
+          done
+          codesign --force --sign - --timestamp=none "$app"
           mkdir -p out/Payload
-          cp -R app/build/DerivedData/Build/Products/Release-iphoneos/DshIOS.app out/Payload/
+          cp -R "$app" out/Payload/
           cd out && zip -qry DshIOS-unsigned.ipa Payload
 
       - uses: actions/upload-artifact@v4
